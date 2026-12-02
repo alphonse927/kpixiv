@@ -257,7 +257,7 @@ Common commands:
 kpixivctl wallpaper fetch               # Download wallpapers from Pixiv
 kpixivctl wallpaper next                 # Apply next wallpaper in queue
 kpixivctl wallpaper next --monitor DP-1  # Apply on a specific monitor
-kpixivctl wallpaper next --all           # Apply on all monitors
+kpixivctl wallpaper next --all           # Apply on all monitors (the default)
 kpixivctl account login                  # Log in to Pixiv
 kpixivctl bookmarks sync                 # Sync bookmarked images
 kpixivctl autostart enable               # Install, enable on login, and start now

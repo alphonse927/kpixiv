@@ -39,12 +39,14 @@ Total: 36, Downloaded: 6, Filtered: 12, Skipped: 18, Failed: 0
 
 ### `kpixivctl wallpaper next`
 
-Apply the next wallpaper in the rotation queue.
+Apply the next wallpaper in the rotation queue. This follows the same rotation
+as the tray and the scheduler: in multi-monitor mode every screen advances
+from its own queue, otherwise the global queue is used.
 
-| Flag             | Description                 |
-|------------------|-----------------------------|
-| `--monitor DP-1` | Apply on a specific monitor |
-| `--all`          | Apply on all monitors       |
+| Flag             | Description                                   |
+|------------------|-----------------------------------------------|
+| `--monitor DP-1` | Apply on a specific monitor only              |
+| `--all`          | Apply on all monitors (this is the default)   |
 
 ### `kpixivctl wallpaper queue`
 

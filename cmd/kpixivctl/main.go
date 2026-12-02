@@ -143,11 +143,6 @@ var wallpaperNextCmd = &cobra.Command{
 			setter = wallpaper.NewKDESetter(cfg.KDE.SetLockScreen)
 		}
 
-		q := storage.NewQueue(s.StateDir())
-		if err := q.Load(); err != nil {
-			return fmt.Errorf("could not load queue:\n  %w", err)
-		}
-
 		log.Debug("Setting wallpaper")
 		sch := scheduler.New(cfg, s, nil, setter)
 		var setErr error
@@ -157,11 +152,12 @@ var wallpaperNextCmd = &cobra.Command{
 			if screen == nil {
 				return fmt.Errorf("monitor %q not found — use a connector name (e.g. DP-1) or numeric index from 'kpixivctl monitors'", monitorID)
 			}
-			setErr = sch.SetNextWallpaperForScreen(q, screen.ID, screen.Index, "next")
-		case allMonitors:
-			setErr = sch.SetNextWallpapers("next")
+			setErr = sch.SetNextWallpaperForScreen(nil, screen.ID, screen.Index, "next")
 		default:
-			setErr = sch.SetNextWallpaper(q, "next")
+			// Same rotation as the tray's "Next Wallpaper" and the scheduler:
+			// every screen from its own queue in multi-monitor mode, the
+			// global queue otherwise. --all is therefore the default.
+			setErr = sch.SetNextWallpapers("next")
 		}
 		if err := setErr; err != nil {
 			if errors.Is(err, scheduler.ErrImageNotFound) {
@@ -1180,7 +1176,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "Show actions without applying or downloading")
 
 	wallpaperNextCmd.Flags().StringVar(&monitorID, "monitor", "", "set the next wallpaper on one screen ID")
-	wallpaperNextCmd.Flags().BoolVar(&allMonitors, "all", false, "set the next wallpaper on every active screen")
+	wallpaperNextCmd.Flags().BoolVar(&allMonitors, "all", false, "set the next wallpaper on every active screen (the default)")
 	bookmarksAddCurrentCmd.Flags().StringVar(&monitorID, "monitor", "", "bookmark current wallpaper on one screen")
 	bookmarksAddCurrentCmd.Flags().BoolVar(&allMonitors, "all", false, "bookmark current wallpaper on every active screen")
 
