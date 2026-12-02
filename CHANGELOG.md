@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In multi-monitor mode, the tray's per-monitor submenus now follow automatic
+  rotations. Their header and actions used to keep the artwork from when the
+  menu was last built, so after the wallpaper rotated by itself (or through
+  `kpixivctl next`), "Exclude Wallpaper" blacklisted and deleted an image that
+  was no longer on screen while the one on display stayed, and Bookmark, Copy
+  to Favorites and Open acted on the wrong artwork too. The submenus now
+  refresh every few seconds, and every action except "Next Wallpaper" checks
+  that the monitor still shows the artwork the menu lists, skipping the click
+  (with a log warning) when it does not.
+- In multi-monitor mode, `kpixivctl wallpaper next` without flags now rotates
+  every screen from its own queue, like the tray and the scheduler. It used to
+  take the next image from the global queue and set it on all screens at once,
+  without updating the per-monitor history, so the tray and the Home page kept
+  showing the previous artwork. `--all` is now the default, and `--monitor`
+  still targets one screen.
 - The Home page no longer shows the last fetch/sync error next to "Next fetch"
   and "Next sync". A long error message stretched the Settings window and
   forced horizontal scrolling. Errors are still written to the log.
