@@ -128,6 +128,29 @@ func (c *Controller) MonitorWallpapers() (map[string]*storage.ImageMeta, error) 
 		return nil, err
 	}
 
+	screenIDs := make([]string, 0, len(screens))
+	for _, screen := range screens {
+		screenIDs = append(screenIDs, screen.ID)
+	}
+
+	return c.wallpapersForScreens(screenIDs)
+}
+
+// MonitorWallpaper returns the wallpaper remembered for one screen, or nil
+// when none is set. Unlike MonitorWallpapers it does not query the desktop
+// for its screens, so it is cheap enough to poll.
+func (c *Controller) MonitorWallpaper(screenID string) (*storage.ImageMeta, error) {
+	result, err := c.wallpapersForScreens([]string{screenID})
+	if err != nil {
+		return nil, err
+	}
+
+	return result[screenID], nil
+}
+
+// wallpapersForScreens resolves the remembered wallpaper of each screen from
+// the stored history, falling back to the global wallpaper.
+func (c *Controller) wallpapersForScreens(screenIDs []string) (map[string]*storage.ImageMeta, error) {
 	monitors, err := c.st.LoadMonitorHistory()
 	if err != nil {
 		return nil, err
@@ -140,8 +163,8 @@ func (c *Controller) MonitorWallpapers() (map[string]*storage.ImageMeta, error) 
 
 	result := make(map[string]*storage.ImageMeta)
 	globalID, _ := c.st.GetCurrentWallpaper() //nolint:errcheck // monitor status has a best-effort fallback
-	for _, screen := range screens {
-		id := monitors[screen.ID]
+	for _, screenID := range screenIDs {
+		id := monitors[screenID]
 		if id == "" {
 			id = globalID
 		}
@@ -151,7 +174,7 @@ func (c *Controller) MonitorWallpapers() (map[string]*storage.ImageMeta, error) 
 		}
 
 		if meta, ok := metadata[id]; ok {
-			result[screen.ID] = meta
+			result[screenID] = meta
 			continue
 		}
 
@@ -162,7 +185,7 @@ func (c *Controller) MonitorWallpapers() (map[string]*storage.ImageMeta, error) 
 			continue
 		}
 
-		result[screen.ID] = &storage.ImageMeta{ID: id, Path: path}
+		result[screenID] = &storage.ImageMeta{ID: id, Path: path}
 	}
 
 	return result, nil

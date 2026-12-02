@@ -46,6 +46,7 @@ type Controller interface {
 	MultiMonitorEnabled() bool
 	Monitors() ([]wallpaper.Screen, error)
 	MonitorWallpapers() (map[string]*storage.ImageMeta, error)
+	MonitorWallpaper(screenID string) (*storage.ImageMeta, error)
 	NextWallpaperForMonitor(monitorID string) error
 	NextWallpaperForAllMonitors() error
 	BookmarkWallpaper(artworkID string) error
@@ -113,54 +114,19 @@ type trayMenu struct {
 	rebuildCh chan struct{}
 }
 
+// buildSlotData maps each active screen to its assigned wallpaper metadata so
+// the menu construction can be tested independently of the systray backend.
+// A screen without an assigned wallpaper keeps a nil meta.
+type slotData struct {
+	screen wallpaper.Screen
+	meta   *storage.ImageMeta
+}
+
 // Run starts the tray event loop and wires it to the application controller.
 func Run(appCtx context.Context, controller Controller) {
 	systray.Run(func() { onReady(appCtx, controller) }, func() {
 		controller.Shutdown()
 	})
-}
-
-func onReady(appCtx context.Context, controller Controller) {
-	tm := &trayMenu{
-		ctrl:           controller,
-		log:            logger.WithComponent("tray"),
-		monitorActions: make(chan monitorAction),
-		rebuildCh:      make(chan struct{}, 1),
-	}
-
-	systray.SetTitle("kPixiv")
-	systray.SetTooltip("kPixiv Wallpaper Manager")
-
-	if icon := assets.IconPNG; len(icon) > 0 {
-		systray.SetIcon(icon)
-	}
-
-	// Build the menu and start the event loop before Start(). On first run
-	// (no cached images yet) Start() blocks on a synchronous initial fetch,
-	// which can take a while; createItemsOnce() is only reached from
-	// buildMenu(), so calling Start() first meant the tray had no menu
-	// items at all -- and therefore did not respond to right-click -- until
-	// that first fetch finished. Building the menu up front keeps it
-	// responsive (Rotate/Login/Settings/Quit all work) while Start() runs
-	// in the background.
-	tm.buildMenu()
-
-	// Register as rebuild target (socket-ready foundation).
-	if r, ok := controller.(interface{ SetTrayRebuilder(func()) }); ok {
-		r.SetTrayRebuilder(tm.RebuildMenu)
-	}
-
-	go tm.eventLoop(appCtx)
-
-	go func() {
-		if err := controller.Start(); err != nil {
-			tm.log.Error("Failed to start application controller", "error", err)
-		}
-		// Auth/monitor state (and, in multi-monitor mode, the per-monitor
-		// submenus) may depend on data Start() just produced -- e.g. images
-		// from the first-run fetch -- so refresh the menu once it's done.
-		tm.RebuildMenu()
-	}()
 }
 
 // buildMenu constructs the tray menu (once) and repopulates the per-monitor
@@ -306,48 +272,6 @@ func (tm *trayMenu) populateSlot(slot *monitorSlot, meta *storage.ImageMeta) {
 	slot.exclude.Enable()
 }
 
-// buildSlotData maps each active screen to its assigned wallpaper metadata so
-// the menu construction can be tested independently of the systray backend.
-// A screen without an assigned wallpaper keeps a nil meta.
-type slotData struct {
-	screen wallpaper.Screen
-	meta   *storage.ImageMeta
-}
-
-func buildSlotData(screens []wallpaper.Screen, wallpapers map[string]*storage.ImageMeta) []slotData {
-	result := make([]slotData, 0, len(screens))
-	for _, screen := range screens {
-		result = append(result, slotData{screen: screen, meta: wallpapers[screen.ID]})
-	}
-	return result
-}
-
-// slotHeaderTitle is the artwork identification shown at the top of a monitor
-// submenu. meta may be nil when no wallpaper is assigned yet.
-func slotHeaderTitle(meta *storage.ImageMeta) string {
-	if meta == nil {
-		return "No wallpaper set"
-	}
-
-	title := meta.Title
-	if title == "" {
-		title = meta.ID
-	}
-	if meta.Artist != "" {
-		title = title + " by " + meta.Artist
-	}
-	return title
-}
-
-// screenSubmenuTitle is the top-level submenu title for a screen, e.g. "DP-2 (Primary)".
-func screenSubmenuTitle(screen wallpaper.Screen) string {
-	title := screen.Label()
-	if screen.Primary {
-		title += " (Primary)"
-	}
-	return title
-}
-
 // applyFlatActionVisibility shows or hides the single-monitor "current
 // wallpaper" action block and re-targets the top-level Next Wallpaper item.
 func (tm *trayMenu) applyFlatActionVisibility(multi bool) {
@@ -447,7 +371,7 @@ func (tm *trayMenu) eventLoop(appCtx context.Context) {
 
 		case <-bookmarkTicker.C:
 			tm.updateBookmarkItem()
-			tm.updateMonitorSlots()
+			tm.refreshMonitorSlots()
 
 		case <-tm.rebuildCh:
 			tm.buildMenu()
@@ -478,6 +402,13 @@ func (tm *trayMenu) handleMonitorAction(ev monitorAction) {
 	slot := tm.monitorSlots[ev.slot]
 	if slot.screenID == "" {
 		tm.log.Warn("Ignoring tray action for inactive monitor slot", "slot", ev.slot)
+		return
+	}
+
+	// The wallpaper can rotate (scheduler, kpixivctl) between menu refreshes.
+	// Acting on a stale artwork ID would exclude or bookmark an image the user
+	// never saw, so everything except "next" requires the slot to be current.
+	if ev.action != actionNext && !tm.slotStillCurrent(slot) {
 		return
 	}
 
@@ -517,6 +448,59 @@ func (tm *trayMenu) handleMonitorAction(ev monitorAction) {
 		// Exclusion switches this monitor to its next wallpaper, so repopulate.
 		tm.buildMenu()
 	}
+}
+
+// slotStillCurrent reports whether the slot's artwork is still the one its
+// screen displays. When it is not, the slot is refreshed so the menu catches
+// up, and the caller must drop the action. Lookup failures also report false:
+// the action's target cannot be confirmed.
+func (tm *trayMenu) slotStillCurrent(slot *monitorSlot) bool {
+	current, meta, err := checkSlot(tm.ctrl, slot)
+	if err != nil {
+		tm.log.Warn("Ignoring tray action: could not verify the monitor's wallpaper", "screen", slot.screenID, "error", err)
+		return false
+	}
+
+	if current {
+		return true
+	}
+
+	tm.log.Warn("Ignoring tray action: the monitor's wallpaper changed since the menu was last updated", "screen", slot.screenID, "menuArtwork", slot.artworkID, "currentArtwork", artworkID(meta))
+	tm.applySlotMeta(slot, meta)
+	tm.updateSlotBookmark(slot)
+	return false
+}
+
+// applySlotMeta points a populated slot at meta: the artwork ID the actions
+// use, the header text and the enabled state of the action items.
+func (tm *trayMenu) applySlotMeta(slot *monitorSlot, meta *storage.ImageMeta) {
+	slot.artworkID = artworkID(meta)
+	slot.header.SetTitle(slotHeaderTitle(meta))
+	tm.populateSlot(slot, meta)
+}
+
+// refreshMonitorSlots re-reads each populated slot's wallpaper so the header
+// and the actions follow rotations that happen behind the menu's back, then
+// refreshes the bookmark state. It deliberately avoids the full buildMenu,
+// which queries the desktop for its screens on every call.
+func (tm *trayMenu) refreshMonitorSlots() {
+	for _, slot := range tm.monitorSlots {
+		if slot.screenID == "" {
+			continue
+		}
+
+		current, meta, err := checkSlot(tm.ctrl, slot)
+		if err != nil {
+			tm.log.Debug("Failed to refresh monitor wallpaper", "screen", slot.screenID, "error", err)
+			continue
+		}
+
+		if !current {
+			tm.applySlotMeta(slot, meta)
+		}
+	}
+
+	tm.updateMonitorSlots()
 }
 
 // forwardSlot spawns a goroutine that mirrors every click on a monitor slot's
@@ -623,4 +607,100 @@ func (tm *trayMenu) updateSlotBookmark(slot *monitorSlot) {
 
 	slot.bookmark.Enable()
 	slot.bookmark.SetTitle("Bookmark Artwork")
+}
+
+func onReady(appCtx context.Context, controller Controller) {
+	tm := &trayMenu{
+		ctrl:           controller,
+		log:            logger.WithComponent("tray"),
+		monitorActions: make(chan monitorAction),
+		rebuildCh:      make(chan struct{}, 1),
+	}
+
+	systray.SetTitle("kPixiv")
+	systray.SetTooltip("kPixiv Wallpaper Manager")
+
+	if icon := assets.IconPNG; len(icon) > 0 {
+		systray.SetIcon(icon)
+	}
+
+	// Build the menu and start the event loop before Start(). On first run
+	// (no cached images yet) Start() blocks on a synchronous initial fetch,
+	// which can take a while; createItemsOnce() is only reached from
+	// buildMenu(), so calling Start() first meant the tray had no menu
+	// items at all -- and therefore did not respond to right-click -- until
+	// that first fetch finished. Building the menu up front keeps it
+	// responsive (Rotate/Login/Settings/Quit all work) while Start() runs
+	// in the background.
+	tm.buildMenu()
+
+	// Register as rebuild target (socket-ready foundation).
+	if r, ok := controller.(interface{ SetTrayRebuilder(func()) }); ok {
+		r.SetTrayRebuilder(tm.RebuildMenu)
+	}
+
+	go tm.eventLoop(appCtx)
+
+	go func() {
+		if err := controller.Start(); err != nil {
+			tm.log.Error("Failed to start application controller", "error", err)
+		}
+		// Auth/monitor state (and, in multi-monitor mode, the per-monitor
+		// submenus) may depend on data Start() just produced -- e.g. images
+		// from the first-run fetch -- so refresh the menu once it's done.
+		tm.RebuildMenu()
+	}()
+}
+
+func buildSlotData(screens []wallpaper.Screen, wallpapers map[string]*storage.ImageMeta) []slotData {
+	result := make([]slotData, 0, len(screens))
+	for _, screen := range screens {
+		result = append(result, slotData{screen: screen, meta: wallpapers[screen.ID]})
+	}
+	return result
+}
+
+// slotHeaderTitle is the artwork identification shown at the top of a monitor
+// submenu. meta may be nil when no wallpaper is assigned yet.
+func slotHeaderTitle(meta *storage.ImageMeta) string {
+	if meta == nil {
+		return "No wallpaper set"
+	}
+
+	title := meta.Title
+	if title == "" {
+		title = meta.ID
+	}
+	if meta.Artist != "" {
+		title = title + " by " + meta.Artist
+	}
+	return title
+}
+
+// screenSubmenuTitle is the top-level submenu title for a screen, e.g. "DP-2 (Primary)".
+func screenSubmenuTitle(screen wallpaper.Screen) string {
+	title := screen.Label()
+	if screen.Primary {
+		title += " (Primary)"
+	}
+	return title
+}
+
+// checkSlot compares the artwork a slot's actions would target with the one
+// its screen currently displays, returning the live metadata for a refresh.
+func checkSlot(ctrl Controller, slot *monitorSlot) (bool, *storage.ImageMeta, error) {
+	meta, err := ctrl.MonitorWallpaper(slot.screenID)
+	if err != nil {
+		return false, nil, err
+	}
+
+	return artworkID(meta) == slot.artworkID, meta, nil
+}
+
+// artworkID returns the ID of meta, or "" when no wallpaper is assigned.
+func artworkID(meta *storage.ImageMeta) string {
+	if meta == nil {
+		return ""
+	}
+	return meta.ID
 }
