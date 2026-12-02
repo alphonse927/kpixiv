@@ -297,3 +297,61 @@ func assertExcluded(t *testing.T, st *storage.Storage, id string) {
 		}
 	}
 }
+
+func TestMonitorWallpaper(t *testing.T) {
+	c := exclusionFixture(t, true, &fakeSetter{})
+
+	// Each step changes the history, then checks what a screen resolves to.
+	// The last steps show the wallpaper follows later rotations, which is what
+	// lets the tray notice them.
+	steps := []struct {
+		name   string
+		mutate func() error
+		screen string
+		want   string
+	}{
+		{name: "no history", mutate: func() error { return nil }, screen: "DP-1", want: ""},
+		{name: "global fallback", mutate: func() error { return c.st.AddToHistoryWithLimit("x", 10) }, screen: "DP-1", want: "x"},
+		{name: "monitor's own wallpaper", mutate: func() error { return c.st.AddToMonitorHistory("DP-1", "y", 10) }, screen: "DP-1", want: "y"},
+		{name: "after a rotation", mutate: func() error { return c.st.AddToMonitorHistory("DP-1", "z", 10) }, screen: "DP-1", want: "z"},
+		{name: "other screen keeps the fallback", mutate: func() error { return nil }, screen: "HDMI-1", want: "x"},
+	}
+
+	for _, step := range steps {
+		if err := step.mutate(); err != nil {
+			t.Fatalf("%s: history update returned error: %v", step.name, err)
+		}
+
+		meta, err := c.MonitorWallpaper(step.screen)
+		if err != nil {
+			t.Fatalf("%s: MonitorWallpaper() returned error: %v", step.name, err)
+		}
+
+		got := ""
+		if meta != nil {
+			got = meta.ID
+		}
+		if got != step.want {
+			t.Errorf("%s: MonitorWallpaper(%q) = %q, want %q", step.name, step.screen, got, step.want)
+		}
+	}
+}
+
+func TestMonitorWallpaperWithoutMetadataFallsBackToFile(t *testing.T) {
+	c := exclusionFixture(t, true, &fakeSetter{})
+
+	if err := c.st.AddToMonitorHistory("DP-1", "good", 10); err != nil {
+		t.Fatalf("AddToMonitorHistory() returned error: %v", err)
+	}
+	if err := c.st.SaveMetadata(map[string]*storage.ImageMeta{}); err != nil {
+		t.Fatalf("SaveMetadata() returned error: %v", err)
+	}
+
+	meta, err := c.MonitorWallpaper("DP-1")
+	if err != nil {
+		t.Fatalf("MonitorWallpaper() returned error: %v", err)
+	}
+	if meta == nil || meta.ID != "good" || meta.Path == "" {
+		t.Errorf("MonitorWallpaper() without metadata = %#v, want an entry for the file on disk", meta)
+	}
+}

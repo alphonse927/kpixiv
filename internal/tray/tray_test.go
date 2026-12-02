@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/alphonse927/kpixiv/internal/storage"
@@ -102,6 +103,58 @@ func TestScreenSubmenuTitle(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := screenSubmenuTitle(tt.screen); got != tt.want {
 				t.Fatalf("screenSubmenuTitle() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// fakeController only implements what the slot checks use; the embedded
+// interface makes any other call panic.
+type fakeController struct {
+	Controller
+	wallpapers map[string]*storage.ImageMeta
+	err        error
+}
+
+func (f fakeController) MonitorWallpaper(screenID string) (*storage.ImageMeta, error) {
+	return f.wallpapers[screenID], f.err
+}
+
+func TestCheckSlot(t *testing.T) {
+	tests := []struct {
+		name        string
+		slotArtwork string
+		wallpapers  map[string]*storage.ImageMeta
+		err         error
+		wantCurrent bool
+		wantID      string
+		wantErr     bool
+	}{
+		{name: "unchanged", slotArtwork: "100", wallpapers: map[string]*storage.ImageMeta{"DP-1": {ID: "100"}}, wantCurrent: true, wantID: "100"},
+		{name: "rotated since the menu was built", slotArtwork: "100", wallpapers: map[string]*storage.ImageMeta{"DP-1": {ID: "200"}}, wantCurrent: false, wantID: "200"},
+		{name: "wallpaper cleared", slotArtwork: "100", wantCurrent: false},
+		{name: "wallpaper appeared", slotArtwork: "", wallpapers: map[string]*storage.ImageMeta{"DP-1": {ID: "200"}}, wantCurrent: false, wantID: "200"},
+		{name: "still empty", slotArtwork: "", wantCurrent: true},
+		{name: "lookup failure", slotArtwork: "100", err: errors.New("boom"), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := fakeController{wallpapers: tt.wallpapers, err: tt.err}
+			slot := &monitorSlot{screenID: "DP-1", artworkID: tt.slotArtwork}
+
+			current, meta, err := checkSlot(ctrl, slot)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkSlot() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if current != tt.wantCurrent {
+				t.Errorf("checkSlot() current = %v, want %v", current, tt.wantCurrent)
+			}
+			if got := artworkID(meta); got != tt.wantID {
+				t.Errorf("checkSlot() live artwork = %q, want %q", got, tt.wantID)
 			}
 		})
 	}
